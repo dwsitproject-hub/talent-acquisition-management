@@ -170,6 +170,15 @@ export default function ReportsPage() {
     return true
   }
 
+  const formatDate = (value?: string | null) => {
+    if (!value) return ''
+    const d = new Date(value)
+    if (isNaN(d.getTime())) return ''
+    return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
+  }
+
+  const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
   const convertToCsv = (rows: any[]) => {
     if (!rows.length) return ''
     const headers = [
@@ -181,36 +190,45 @@ export default function ReportsPage() {
       'Hiring Manager',
       'Employment Type',
       'Grade',
-      'Type (New or Replacement)',
       'Location',
-      'Current Status',
+      'New or Replacement',
+      'Progress',
+      'Status',
       'Request Date',
-      'Total Request',
-      'Status FKTK',
-      'Area Detail'
+      'Month',
+      'Quarter',
+      'Offer Date',
+      'Join Date',
+      'Hiring Source'
     ]
 
-    const csvRows = rows.map((row, index) => [
-      index + 1,
-      mapPriorityValue(row.priority || row.urgentNormal),
-      row.position || row.title || '',
-      row.department || row.division || '',
-      row.section || '',
-      row.hiringManager || '',
-      row.employmentType || row.type || '',
-      getPositionGrade(row),
-      getHireType(row),
-      row.location || '',
-      normalizeCurrentStatus(row.currentStatus || row.status),
-      row.requestDate ? new Date(row.requestDate).toLocaleDateString() : '',
-      row.totalRequest || row.numberOfPositions || '',
-      row.statusFktk || '',
-      row.areaDetail || ''
-    ])
+    const csvRows = rows.map((row, index) => {
+      const req = row.requestDate ? new Date(row.requestDate) : null
+      const validReq = req && !isNaN(req.getTime()) ? req : null
+      const hireType = getHireType(row)
+      return [
+        index + 1,
+        mapPriorityValue(row.priority || row.urgentNormal),
+        row.positionTitle || row.position || '',
+        row.division || row.department || '',
+        row.section || '',
+        row.hiringManager || '',
+        row.employmentType || '',
+        getPositionGrade(row),
+        row.areaDetail || '',
+        hireType === 'New' ? 'Additional' : hireType,
+        row.progress || '',
+        normalizeCurrentStatus(row.currentStatus || row.status),
+        formatDate(row.requestDate),
+        validReq ? MONTH_NAMES[validReq.getMonth()] : '',
+        validReq ? `Q${Math.floor(validReq.getMonth() / 3) + 1}` : '',
+        formatDate(row.offerDate),
+        formatDate(row.joinDate),
+        row.hiringSource || ''
+      ]
+    })
 
-    const allRows = [headers, ...csvRows]
-
-    return allRows
+    return [headers, ...csvRows]
       .map(row => row.map(escapeCsvValue).join(','))
       .join('\n')
   }
@@ -219,7 +237,7 @@ export default function ReportsPage() {
     try {
       setDownloading(true)
       setErrorMessage('')
-      const positions = await fetchPositions()
+      const positions = await FPTKAPI.getReportRawData()
       const filtered = positions.filter(matchesFilters)
       if (filtered.length === 0) {
         setErrorMessage('No positions match the selected filters.')

@@ -165,6 +165,21 @@ function invalidateSummaryCache() {
 }
 
 /**
+ * @route   GET /api/fptk/report/raw-data
+ * @desc    Position raw data rows (incl. candidate progress/offer/join/source) for CSV export
+ * @access  Private (scoped like the position list)
+ */
+router.get(
+  '/report/raw-data',
+  authenticate,
+  authorize('TA_HO', 'HRBP', 'TA_SITE', 'SUPER_ADMIN', 'HIRING_MANAGER', 'CHRO', 'DEPARTMENT_HEAD'),
+  asyncHandler(async (req, res) => {
+    const data = await fptkService.getReportRawData(req.user);
+    res.json({ success: true, data });
+  })
+);
+
+/**
  * @route   GET /api/fptk/summary-by-position
  * @desc    Summary by Position (pre-aggregated application counts per FPTK)
  * @access  Private (TA, HRBP, Admin, HM, CHRO, Dept Head)
