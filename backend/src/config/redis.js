@@ -5,42 +5,38 @@ const logger = require('../utils/logger');
 let redis;
 let redisConnected = false;
 
-// Parse REDIS_URL to handle password if provided
-function createRedisClient() {
-  if (process.env.REDIS_URL) {
-    // If REDIS_URL is provided, use it directly
-    // Format: redis://:password@host:port or redis://host:port
-    return new Redis(process.env.REDIS_URL, {
-      maxRetriesPerRequest: 3,
-      retryStrategy: (times) => {
-        if (times > 3) {
-          logger.warn('Redis connection failed after multiple retries. Continuing without Redis.');
-          return null; // Stop retrying
-        }
-        return Math.min(times * 50, 2000);
-      },
-      lazyConnect: true, // Don't connect immediately
-      enableOfflineQueue: false, // Don't queue commands when offline
-    });
-  } else {
-    const redisConfig = {
-      host: process.env.REDIS_HOST || 'localhost',
-      port: parseInt(process.env.REDIS_PORT || '6379', 10),
-      password: process.env.REDIS_PASSWORD || undefined,
-      db: parseInt(process.env.REDIS_DB || '0', 10),
-      retryStrategy: (times) => {
-        if (times > 3) {
-          logger.warn('Redis connection failed after multiple retries. Continuing without Redis.');
-          return null; // Stop retrying
-        }
-        return Math.min(times * 50, 2000);
-      },
-      maxRetriesPerRequest: 3,
-      lazyConnect: true,
-      enableOfflineQueue: false,
-    };
-    return new Redis(redisConfig);
+// Reconnect forever with capped back-off: after an ApsaraDB Redis failover the
+// client must come back on its own (it used to give up after 3 attempts).
+function retryStrategy(times) {
+  if (times === 1 || times % 20 === 0) {
+    logger.warn(`Redis unavailable (attempt ${times}); retrying with back-off. Cache/rate-limit fall back to per-node.`);
   }
+  return Math.min(times * 200, 5000);
+}
+
+// REDIS_TLS=true for ApsaraDB Redis with in-transit encryption (rediss:// URLs also work)
+const tlsOptions = /^(1|true|yes)$/i.test(process.env.REDIS_TLS || '') ? { tls: {} } : {};
+
+function createRedisClient(overrides = {}) {
+  const common = {
+    maxRetriesPerRequest: 3,
+    retryStrategy,
+    lazyConnect: true, // Don't connect immediately
+    enableOfflineQueue: false, // Don't queue commands when offline
+    ...tlsOptions,
+    ...overrides,
+  };
+  if (process.env.REDIS_URL) {
+    // Format: redis://:password@host:port or rediss://:password@host:port
+    return new Redis(process.env.REDIS_URL, common);
+  }
+  return new Redis({
+    host: process.env.REDIS_HOST || 'localhost',
+    port: parseInt(process.env.REDIS_PORT || '6379', 10),
+    password: process.env.REDIS_PASSWORD || undefined,
+    db: parseInt(process.env.REDIS_DB || '0', 10),
+    ...common,
+  });
 }
 
 redis = createRedisClient();
@@ -144,6 +140,8 @@ const redisWrapper = {
   },
   // Expose the underlying client for advanced usage
   client: redis,
+  // Extra connection with the same settings (e.g. rate limiting needs a queueing client)
+  createClient: createRedisClient,
   isConnected: () => redisConnected,
 };
 

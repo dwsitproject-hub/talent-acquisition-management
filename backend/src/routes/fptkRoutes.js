@@ -1,4 +1,5 @@
 const express = require('express');
+const { createSharedCache } = require('../utils/sharedCache');
 const router = express.Router();
 const { authenticate, authorize, optionalAuth } = require('../middleware/auth');
 const { requireMenuCreate, requireMenuEdit } = require('../middleware/menuAccessAuth');
@@ -134,35 +135,19 @@ router.get(
 );
 
 /**
- * In-process TTL cache for getSummaryByPosition.
- * Keyed by user ID (role-scoped) — prevents redundant DB work on every page visit.
+ * TTL cache for getSummaryByPosition, shared between backend nodes via Redis
+ * (falls back to per-process when Redis is down). Keyed by user ID (role-scoped).
  * 60-second TTL: SLA buckets change slowly; this is a safe window.
  */
 const SUMMARY_CACHE_TTL_MS = 60_000;
-const _summaryCache = new Map();
+const summaryCache = createSharedCache('fptkSummary', { ttlMs: SUMMARY_CACHE_TTL_MS, maxLocal: 100 });
 
 function getSummaryCacheKey(user) {
   return user?.id ?? 'anon';
 }
-function getCachedSummary(key) {
-  const entry = _summaryCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.ts > SUMMARY_CACHE_TTL_MS) {
-    _summaryCache.delete(key);
-    return null;
-  }
-  return entry.data;
-}
-function setCachedSummary(key, data) {
-  if (_summaryCache.size >= 100) {
-    _summaryCache.delete(_summaryCache.keys().next().value);
-  }
-  _summaryCache.set(key, { ts: Date.now(), data });
-}
-
-function invalidateSummaryCache() {
-  _summaryCache.clear();
-}
+const getCachedSummary = (key) => summaryCache.get(key);
+const setCachedSummary = (key, data) => summaryCache.set(key, data);
+const invalidateSummaryCache = () => summaryCache.invalidate();
 
 /**
  * @route   GET /api/fptk/summary-by-position
@@ -175,14 +160,14 @@ router.get(
   authorize('TA_HO', 'HRBP', 'TA_SITE', 'SUPER_ADMIN', 'HIRING_MANAGER', 'CHRO', 'DEPARTMENT_HEAD'),
   asyncHandler(async (req, res) => {
     const cacheKey = getSummaryCacheKey(req.user);
-    const cached = getCachedSummary(cacheKey);
+    const cached = await getCachedSummary(cacheKey);
     if (cached) {
       res.set('Cache-Control', `private, max-age=${Math.floor(SUMMARY_CACHE_TTL_MS / 1000)}`);
       res.set('X-Summary-Cache', 'HIT');
       return res.json({ success: true, data: cached });
     }
     const result = await fptkService.getSummaryByPosition(req.user);
-    setCachedSummary(cacheKey, result);
+    await setCachedSummary(cacheKey, result);
     res.set('Cache-Control', `private, max-age=${Math.floor(SUMMARY_CACHE_TTL_MS / 1000)}`);
     res.set('X-Summary-Cache', 'MISS');
     res.json({ success: true, data: result });
@@ -427,7 +412,7 @@ router.put(
     }
     
     const fptk = await fptkService.updateFPTK(req.params.id, data, req.user.id);
-    invalidateSummaryCache();
+    await invalidateSummaryCache();
 
     res.json({
       success: true,

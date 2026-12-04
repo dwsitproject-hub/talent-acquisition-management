@@ -12,6 +12,9 @@ const { serveUploads } = require('./middleware/serveUploads');
 const { authenticate } = require('./middleware/auth');
 const { generalLimiter, downloadLimiter } = require('./middleware/rateLimiter');
 const auditContextMiddleware = require('./middleware/auditContext');
+const ha = require('./utils/ha');
+const { checkStorage } = require('./config/storage');
+const prismaBase = require('./config/prismaBase');
 
 // Import routes
 const authRoutes = require('./routes/authRoutes');
@@ -29,8 +32,9 @@ const masterRoutes = require('./routes/masterRoutes');
 
 const app = express();
 
-// Trust proxy (for rate limiting and IP detection)
-app.set('trust proxy', 1);
+// Trust proxy (for rate limiting and IP detection).
+// TRUST_PROXY = number of hops in front of the backend (HA: WAF, ALB, FE nginx = 3). Default 1.
+app.set('trust proxy', ha.getTrustProxy());
 // Disable ETag to avoid 304 on frequently refreshed stats
 app.set('etag', false);
 
@@ -120,9 +124,12 @@ const corsOptions = {
 };
 app.use(cors(corsOptions));
 
+// Authenticated, rate-limited file streaming. Also reachable under /api/uploads so a
+// backend that only exposes /api (BACKEND_API_ONLY) can still serve documents.
 // Authenticated, rate-limited file streaming. Mounted before body parsers so
 // HEAD/GET /uploads is not buffered by fileUpload.
 app.use('/uploads', downloadLimiter, authenticate, serveUploads);
+app.use('/api/uploads', downloadLimiter, authenticate, serveUploads);
 
 // Body parsing middleware
 app.use(express.json({ limit: '10mb' }));
@@ -150,7 +157,10 @@ if (process.env.NODE_ENV === 'development') {
   }));
 }
 
-// Health check endpoint (no auth required)
+// Health checks (no auth required)
+// /health       : legacy, always 200 while the process is up (kept for today's compose healthchecks)
+// /health/live  : process is up
+// /health/ready : DB (and file store) reachable; 503 while draining or when a dependency is down
 app.get('/health', (req, res) => {
   res.json({
     success: true,
@@ -161,16 +171,43 @@ app.get('/health', (req, res) => {
   });
 });
 
+app.get('/health/live', (req, res) => {
+  res.json({ status: 'live', uptime: process.uptime() });
+});
+
+app.get('/health/ready', async (req, res) => {
+  if (ha.isShuttingDown()) {
+    return res.status(503).json({ status: 'draining' });
+  }
+  const checks = {};
+  try {
+    await Promise.race([
+      prismaBase.$queryRaw`SELECT 1`,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('db timeout')), 1500)),
+    ]);
+    checks.database = 'ok';
+  } catch (err) {
+    checks.database = `fail: ${err.message}`;
+  }
+  const storage = checkStorage();
+  checks.storage = storage.ok ? 'ok' : `fail: ${storage.reason}`;
+  const ok = Object.values(checks).every((v) => v === 'ok');
+  res.status(ok ? 200 : 503).json({ status: ok ? 'ready' : 'not_ready', checks });
+});
+
 // API routes
 // Apply rate limiting to API routes (excludes /api/auth via limiter skip logic)
 app.use('/api', generalLimiter);
 app.use('/api/auth', authRoutes);
 
 // Hub docs register /auth/oidc/* (no /api prefix). Keep both paths working.
-app.get('/auth/oidc/status', oidcController.status);
-app.get('/auth/oidc/login', oidcController.login);
-app.get('/auth/oidc/callback', oidcController.callback);
-app.post('/auth/oidc/callback', oidcController.callback);
+// BACKEND_API_ONLY=true drops the root-level aliases: register /api/auth/oidc/callback in the Hub instead.
+if (!ha.isApiOnly()) {
+  app.get('/auth/oidc/status', oidcController.status);
+  app.get('/auth/oidc/login', oidcController.login);
+  app.get('/auth/oidc/callback', oidcController.callback);
+  app.post('/auth/oidc/callback', oidcController.callback);
+}
 app.use('/api/candidates', candidateRoutes);
 app.use('/api/fptk', fptkRoutes);
 app.use('/api/applications', applicationRoutes);
@@ -183,7 +220,8 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/masters', masterRoutes);
 
 // API documentation (simple version)
-app.get('/api', (req, res) => {
+app.get('/api', (req, res, next) => {
+  if (ha.isApiOnly()) return next();
   res.json({
     success: true,
     message: 'KPN Talent Acquisition System API',

@@ -22,6 +22,7 @@ if (fs.existsSync(envPath)) {
   require('dotenv').config();
 }
 
+const ha = require('./utils/ha');
 let app, logger, prisma, redis;
 let startOnboardingJoinReminderScheduler = () => {};
 let stopOnboardingJoinReminderScheduler = () => {};
@@ -88,6 +89,16 @@ async function startServer() {
     process.exit(1);
   }
 
+  // Weak/default secrets: every node must share the same strong values.
+  const weakSecrets = ha.findWeakSecrets();
+  if (weakSecrets.length) {
+    weakSecrets.forEach((w) => logger.warn(`[secrets] ${w}`));
+    if (ha.envBool('STRICT_SECRETS', false)) {
+      logger.error('STRICT_SECRETS=true and weak secrets found; refusing to start');
+      process.exit(1);
+    }
+  }
+
   const { getStorageRoot, getUploadStaticRoots, ensureStorageRoot } = require('./config/storage');
   try {
     const storageRoot = ensureStorageRoot();
@@ -109,26 +120,42 @@ async function startServer() {
     }
   });
 
-  // Graceful shutdown
+  // Graceful shutdown: fail /health/ready first so the ALB stops sending traffic, wait a
+  // short drain, finish in-flight requests, close the DB pool, exit within SHUTDOWN_TIMEOUT_MS.
+  const drainMs = parseInt(process.env.SHUTDOWN_DRAIN_MS || '0', 10); // set ~5000 behind the ALB
+  const forceMs = parseInt(process.env.SHUTDOWN_TIMEOUT_MS || '10000', 10); // HA: ~25000
+  let shuttingDown = false;
   const gracefulShutdown = async (signal) => {
-    logger.info(`${signal} received. Starting graceful shutdown...`);
-    
+    if (shuttingDown) return;
+    shuttingDown = true;
+    ha.markShuttingDown();
+    logger.info(`${signal} received. Starting graceful shutdown (drain ${drainMs}ms, limit ${forceMs}ms)...`);
+
+    const forceTimer = setTimeout(() => {
+      logger.error('Forced shutdown after timeout');
+      process.exit(1);
+    }, forceMs);
+    forceTimer.unref();
+
+    if (drainMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, drainMs));
+    }
+
+    try {
+      stopOnboardingJoinReminderScheduler();
+    } catch (e) {
+      logger.warn('Onboarding reminder scheduler stop:', e.message);
+    }
+
     server.close(async () => {
       logger.info('HTTP server closed');
-
-      try {
-        stopOnboardingJoinReminderScheduler();
-      } catch (e) {
-        logger.warn('Onboarding reminder scheduler stop:', e.message);
-      }
-
       try {
         await prisma.$disconnect();
         logger.info('Database disconnected');
-        
+
         await redis.quit();
         logger.info('Redis disconnected');
-        
+
         logger.info('Graceful shutdown completed');
         process.exit(0);
       } catch (error) {
@@ -136,12 +163,7 @@ async function startServer() {
         process.exit(1);
       }
     });
-
-    // Force shutdown after 10 seconds
-    setTimeout(() => {
-      logger.error('Forced shutdown after timeout');
-      process.exit(1);
-    }, 10000);
+    if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
   };
 
   // Handle shutdown signals

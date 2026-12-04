@@ -1,0 +1,75 @@
+# HA backend node (run on BOTH BE nodes, Zone A and Zone B). Same file, same image, per-node env file.
+#   cp .env.ha.backend.example /opt/tas/.env.ha.backend      # fill it; keep it OUTSIDE the git checkout
+#   export BACKEND_ENV_FILE=/opt/tas/.env.ha.backend
+#   docker compose --env-file $BACKEND_ENV_FILE -f docker-compose.ha.backend.yml -p tas-be --profile migrate run --rm migrate   # once per release
+#   docker compose --env-file $BACKEND_ENV_FILE -f docker-compose.ha.backend.yml -p tas-be up -d backend
+#   (--env-file fills the ${...} values in this file; env_file below passes the same file into the container)
+#
+# No Postgres, no Redis, no nginx here: ApsaraDB RDS and ApsaraDB Redis are reached by hostname from the env file.
+# No container_name and no fixed host IP, so the service can be recreated or rolled one node at a time.
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    image: ${BACKEND_IMAGE:-tas-backend:ha}
+    restart: unless-stopped
+    env_file:
+      - ${BACKEND_ENV_FILE:-.env.ha.backend}
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 4000
+      # --- HA behaviour (defaults in the code keep single-node behaviour) ---
+      BACKEND_API_ONLY: "true"
+      TRUST_PROXY: ${TRUST_PROXY:-3} # WAF, ALB, FE nginx
+      RATE_LIMIT_STORE: redis # shared limits across both BE nodes
+      STORAGE_REQUIRE_MOUNT: "true" # never create the share root on a node-local disk
+      PRISMA_MIGRATE_ON_START: "false" # migrations run once, via the `migrate` service
+      ONBOARDING_REMINDER_USE_LOCK: "true" # hourly job runs on one node only
+      SHUTDOWN_DRAIN_MS: ${SHUTDOWN_DRAIN_MS:-5000}
+      SHUTDOWN_TIMEOUT_MS: ${SHUTDOWN_TIMEOUT_MS:-25000}
+      LOG_FILE_DIR: /tmp/tas-logs # container-local scratch; the real log stream is stdout
+    # Bind to this node's private IP only (the FE nginx reaches it by DNS name -> this IP).
+    ports:
+      - "${BE_BIND_IP:?Set BE_BIND_IP to this node private IP}:${BACKEND_HOST_PORT:-4000}:4000"
+    volumes:
+      # Synology share mounted on the host of EVERY BE node, same path inside the container
+      - ${STORAGE_HOST_MOUNT:?Set STORAGE_HOST_MOUNT}:${STORAGE_LOCAL_PATH:-/mnt/synology-tas}
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://127.0.0.1:4000/health/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 40s
+    networks:
+      - tas_ha
+
+  # One-off schema step, run before rolling the backend (not a long-running service).
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    image: ${BACKEND_IMAGE:-tas-backend:ha}
+    profiles: ["migrate"]
+    restart: "no"
+    env_file:
+      - ${BACKEND_ENV_FILE:-.env.ha.backend}
+    command: ["npx", "prisma", "migrate", "deploy"]
+    networks:
+      - tas_ha
+
+networks:
+  tas_ha:
+    driver: bridge
+    ipam:
+      config:
+        # Pin outside 172.16.0.0/12 and the office ranges; unique per app (register with Infra).
+        - subnet: ${TAS_SUBNET:-192.168.251.0/24}

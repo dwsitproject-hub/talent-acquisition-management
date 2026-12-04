@@ -64,7 +64,7 @@ function resolveUnderRoot(root, relativePath) {
 function normalizeUploadRelativePath(urlPath) {
   return String(urlPath || '')
     .split('?')[0]
-    .replace(/^\/uploads(?=\/|$)/i, '')
+    .replace(/^(?:\/api)?\/uploads(?=\/|$)/i, '')
     .replace(/^\/+/, '')
     .replace(/\\/g, '/');
 }

@@ -1,0 +1,95 @@
+# HA frontend node (run on BOTH FE nodes, Zone A and Zone B). The ALB reaches only this nginx.
+#   cp .env.ha.frontend.example /opt/tas/.env.ha.frontend     # fill it; keep it OUTSIDE the git checkout
+#   docker compose --env-file /opt/tas/.env.ha.frontend -f docker-compose.ha.frontend.yml -p tas-fe up -d --build
+#
+# nginx serves /health (for the ALB), forwards /api and /uploads to BOTH backend nodes by name
+# (BACKEND_SERVERS) and everything else to the Next.js admin UI. TLS is not ended here.
+# The candidate portal publishes its own port and gets its own ALB server group / hostname.
+
+services:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: production
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+        NEXT_PUBLIC_OIDC_ENABLED: ${NEXT_PUBLIC_OIDC_ENABLED:-false}
+        NEXT_PUBLIC_HUB_SDK_URL: ${NEXT_PUBLIC_HUB_SDK_URL:-}
+        NEXT_PUBLIC_HUB_SDK_KEY: ${NEXT_PUBLIC_HUB_SDK_KEY:-}
+        NEXT_PUBLIC_GIT_SHA: ${NEXT_PUBLIC_GIT_SHA:-}
+        NEXT_PUBLIC_FILE_BASE_URL: ${NEXT_PUBLIC_FILE_BASE_URL:-}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+      NEXT_PUBLIC_FILE_BASE_URL: ${NEXT_PUBLIC_FILE_BASE_URL:-}
+      # Server-side calls to the API: an internal name that reaches both BE nodes (open decision D3)
+      UPLOADS_PROXY_TARGET: ${UPLOADS_PROXY_TARGET:?Set UPLOADS_PROXY_TARGET to the internal BE name}
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://127.0.0.1:3000/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      tas_ha:
+        aliases: [frontend]
+
+  candidate-portal:
+    build:
+      context: ./candidate-portal
+      dockerfile: Dockerfile
+      target: production
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+    ports:
+      - "${FE_BIND_IP:?Set FE_BIND_IP to this node private IP}:${CANDIDATE_PORTAL_HOST_PORT:-4002}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://127.0.0.1:3000/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      tas_ha:
+        aliases: [candidate-portal]
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/ha/ha-start-nginx.sh"]
+    environment:
+      BACKEND_SERVERS: ${BACKEND_SERVERS:?Set BACKEND_SERVERS to both BE nodes, host:port comma-separated}
+      REAL_IP_FROM: ${REAL_IP_FROM:?Set REAL_IP_FROM to the ALB/WAF hop CIDRs}
+    ports:
+      - "${FE_BIND_IP:?Set FE_BIND_IP to this node private IP}:${FRONTEND_HOST_PORT:-8082}:80"
+    volumes:
+      - ./nginx/nginx.ha.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ha-proxy.inc:/etc/nginx/ha-proxy.inc:ro
+      - ./nginx/ha-start-nginx.sh:/ha/ha-start-nginx.sh:ro
+    depends_on:
+      - frontend
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://127.0.0.1/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    networks:
+      - tas_ha
+
+networks:
+  tas_ha:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${TAS_SUBNET:-192.168.251.0/24}

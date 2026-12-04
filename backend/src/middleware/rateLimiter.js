@@ -1,15 +1,57 @@
 const rateLimit = require('express-rate-limit');
-// const RedisStore = require('rate-limit-redis');
-// const redis = require('../config/redis');
+const { RedisStore } = require('rate-limit-redis');
+const redis = require('../config/redis');
 
 /**
- * General API rate limiter (temporarily using memory store)
+ * RATE_LIMIT_STORE=redis shares counters between backend nodes (needed with two BE nodes,
+ * otherwise each node enforces its own limit). Default "memory" keeps today's behaviour.
+ * passOnStoreError: if Redis is down the request is allowed (per-node limits are gone, API stays up).
+ */
+const useRedisStore = String(process.env.RATE_LIMIT_STORE || 'memory').toLowerCase() === 'redis';
+// Own connection that queues commands until Redis is reachable: RedisStore loads its Lua
+// script when it is created (at start-up), which the cache client (no offline queue) would reject.
+// commandTimeout keeps a Redis outage from stalling requests; passOnStoreError then lets them through.
+let rateLimitClient = null;
+function getRateLimitClient() {
+  if (!rateLimitClient) {
+    rateLimitClient = redis.createClient({
+      enableOfflineQueue: true,
+      commandTimeout: 500,
+      lazyConnect: false,
+    });
+    rateLimitClient.on('error', () => {});
+  }
+  return rateLimitClient;
+}
+
+// RedisStore loads its Lua scripts in the constructor. If Redis is slow or down at start-up that
+// promise rejects, and an unhandled rejection kills the process (winston exitOnError). Swallow it:
+// the store reloads the script on the first request that needs it (passOnStoreError covers the gap).
+class SafeRedisStore extends RedisStore {
+  constructor(options) {
+    super(options);
+    this.incrementScriptSha.catch(() => {});
+    this.getScriptSha.catch(() => {});
+  }
+}
+
+function storeFor(prefix) {
+  if (!useRedisStore) return {};
+  const client = getRateLimitClient();
+  return {
+    store: new SafeRedisStore({
+      prefix: `rl:${prefix}:`,
+      sendCommand: (...args) => client.call(...args),
+    }),
+    passOnStoreError: true,
+  };
+}
+
+/**
+ * General API rate limiter
  */
 const generalLimiter = rateLimit({
-  // store: new RedisStore({
-  //   client: redis,
-  //   prefix: 'rl:general:',
-  // }),
+  ...storeFor('general'),
   windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000, // 15 minutes
   max: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS) || 100,
   message: {
@@ -31,10 +73,7 @@ const generalLimiter = rateLimit({
  * Login endpoint rate limiter (stricter)
  */
 const loginLimiter = rateLimit({
-  // store: new RedisStore({
-  //   client: redis,
-  //   prefix: 'rl:login:',
-  // }),
+  ...storeFor('login'),
   windowMs: parseInt(process.env.RATE_LIMIT_LOGIN_WINDOW) || 15 * 60 * 1000, // 15 minutes
   max: parseInt(process.env.RATE_LIMIT_LOGIN_MAX) || 20, // Increased from 5 to 20
   skipSuccessfulRequests: true, // Don't count successful logins
@@ -51,10 +90,7 @@ const loginLimiter = rateLimit({
  * Increased limit to allow multiple file uploads (e.g., 5 additional files + CV)
  */
 const uploadLimiter = rateLimit({
-  // store: new RedisStore({
-  //   client: redis,
-  //   prefix: 'rl:upload:',
-  // }),
+  ...storeFor('upload'),
   windowMs: 60 * 60 * 1000, // 1 hour
   max: parseInt(process.env.UPLOAD_RATE_LIMIT_MAX) || 50, // 50 uploads per hour (allows multiple files per candidate)
   message: {
@@ -69,10 +105,7 @@ const uploadLimiter = rateLimit({
  * AI endpoints rate limiter (more restrictive)
  */
 const aiLimiter = rateLimit({
-  // store: new RedisStore({
-  //   client: redis,
-  //   prefix: 'rl:ai:',
-  // }),
+  ...storeFor('ai'),
   windowMs: parseInt(process.env.AI_RATE_LIMIT_WINDOW) || 60 * 60 * 1000, // 1 hour
   max: parseInt(process.env.AI_RATE_LIMIT_MAX) || 10,
   message: {
@@ -87,10 +120,7 @@ const aiLimiter = rateLimit({
  * Password reset rate limiter
  */
 const passwordResetLimiter = rateLimit({
-  // store: new RedisStore({
-  //   client: redis,
-  //   prefix: 'rl:password-reset:',
-  // }),
+  ...storeFor('password-reset'),
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 3, // 3 attempts per hour
   message: {
@@ -105,10 +135,7 @@ const passwordResetLimiter = rateLimit({
  * Registration rate limiter
  */
 const registrationLimiter = rateLimit({
-  // store: new RedisStore({
-  //   client: redis,
-  //   prefix: 'rl:register:',
-  // }),
+  ...storeFor('register'),
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 5, // 5 registrations per hour per IP
   message: {
@@ -124,6 +151,7 @@ const registrationLimiter = rateLimit({
  * downloads do not consume the /api request budget.
  */
 const downloadLimiter = rateLimit({
+  ...storeFor('download'),
   windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
   max: parseInt(process.env.DOWNLOAD_RATE_LIMIT_MAX) || 300,
   message: {

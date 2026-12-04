@@ -74,8 +74,32 @@ function getUploadStaticRoots() {
 
 function ensureStorageRoot() {
   const root = getStorageRoot();
+  // With STORAGE_REQUIRE_MOUNT=true the root must already exist (a network mount).
+  // Creating it here would silently write to a node-local disk when the mount is missing.
+  if (/^(1|true|yes)$/i.test(trimEnv('STORAGE_REQUIRE_MOUNT'))) {
+    return root;
+  }
   fs.mkdirSync(root, { recursive: true });
   return root;
+}
+
+/**
+ * Readiness probe for the file store. Returns { ok, reason }.
+ * STORAGE_MOUNT_MARKER (optional): file name that must exist inside the share,
+ * so an empty mount point on a node without the mount is detected.
+ */
+function checkStorage() {
+  const root = getStorageRoot();
+  try {
+    fs.accessSync(root, fs.constants.R_OK | fs.constants.W_OK);
+  } catch (err) {
+    return { ok: false, reason: `storage root not accessible: ${err.code || err.message}` };
+  }
+  const marker = trimEnv('STORAGE_MOUNT_MARKER');
+  if (marker && !fs.existsSync(path.join(root, marker))) {
+    return { ok: false, reason: `mount marker ${marker} missing (share not mounted?)` };
+  }
+  return { ok: true };
 }
 
 module.exports = {
@@ -84,4 +108,5 @@ module.exports = {
   getStoragePath,
   getUploadStaticRoots,
   ensureStorageRoot,
+  checkStorage,
 };

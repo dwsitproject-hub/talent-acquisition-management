@@ -1,0 +1,61 @@
+# Zone B PILOT overlay: runs a SECOND backend container and Mailpit on the one Zone B BE server,
+# so the two-node failover test can be done before the real second node exists.
+# Use together with docker-compose.ha.backend.yml and the PILOT env file (isolated DB copy, no SSO):
+#
+#   export BACKEND_ENV_FILE=/opt/tas-pilot/.env.ha.backend
+#   docker compose --env-file $BACKEND_ENV_FILE -f docker-compose.ha.backend.yml -f docker-compose.ha.pilot.yml -p tas-pilot up -d backend backend2 mailpit
+#
+# backend  -> $BE_BIND_IP:$BACKEND_HOST_PORT   (e.g. 4001)
+# backend2 -> $BE_BIND_IP:$BACKEND2_HOST_PORT  (e.g. 4002)
+# FE nginx BACKEND_SERVERS=<BE_BIND_IP>:4001,<BE_BIND_IP>:4002
+# Mailpit web UI is on 127.0.0.1:8025 only (use an SSH tunnel). Set SMTP_HOST=mailpit, SMTP_PORT=1025,
+# SMTP_SECURE=false, SMTP_USER= and SMTP_PASSWORD= empty in the pilot env file.
+# Delete this overlay from the deployment when the real second node is built.
+
+services:
+  backend2:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    image: ${BACKEND_IMAGE:-tas-backend:ha}
+    restart: unless-stopped
+    env_file:
+      - ${BACKEND_ENV_FILE:-.env.ha.backend}
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 4000
+      BACKEND_API_ONLY: "true"
+      TRUST_PROXY: ${TRUST_PROXY:-3}
+      RATE_LIMIT_STORE: redis
+      STORAGE_REQUIRE_MOUNT: "true"
+      PRISMA_MIGRATE_ON_START: "false"
+      ONBOARDING_REMINDER_USE_LOCK: "true"
+      SHUTDOWN_DRAIN_MS: ${SHUTDOWN_DRAIN_MS:-5000}
+      SHUTDOWN_TIMEOUT_MS: ${SHUTDOWN_TIMEOUT_MS:-25000}
+      LOG_FILE_DIR: /tmp/tas-logs
+    ports:
+      - "${BE_BIND_IP:?Set BE_BIND_IP}:${BACKEND2_HOST_PORT:-4002}:4000"
+    volumes:
+      - ${STORAGE_HOST_MOUNT:?Set STORAGE_HOST_MOUNT}:${STORAGE_LOCAL_PATH:-/mnt/synology-tas}
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://127.0.0.1:4000/health/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 40s
+    networks:
+      - tas_ha
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks:
+      - tas_ha

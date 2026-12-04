@@ -1,17 +1,19 @@
 const express = require('express');
+const { createSharedCache } = require('../utils/sharedCache');
 const router = express.Router();
 const { authenticate, authorize } = require('../middleware/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
 const dashboardService = require('../services/dashboardService');
 
 /**
- * Simple in-process TTL cache for dashboard stats.
+ * TTL cache for dashboard stats, shared between backend nodes via Redis
+ * (falls back to per-process when Redis is down).
  * Key: "<userId>:<serialised filter options>"
  * Prevents redundant DB round-trips when the same user refreshes or
  * toggles filters rapidly. Entries expire after CACHE_TTL_MS.
  */
 const CACHE_TTL_MS = 30_000; // 30 seconds
-const _statsCache = new Map();
+const statsCache = createSharedCache('dashboardStats', { ttlMs: CACHE_TTL_MS, maxLocal: 200 });
 
 function buildStatsCacheKey(user, options) {
   const userId = user?.id ?? 'anon';
@@ -19,24 +21,8 @@ function buildStatsCacheKey(user, options) {
   return `${userId}:${opts}`;
 }
 
-function getCachedStats(key) {
-  const entry = _statsCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.ts > CACHE_TTL_MS) {
-    _statsCache.delete(key);
-    return null;
-  }
-  return entry.data;
-}
-
-function setCachedStats(key, data) {
-  // Evict oldest entries when cache grows beyond 200 entries (memory guard)
-  if (_statsCache.size >= 200) {
-    const oldest = _statsCache.keys().next().value;
-    _statsCache.delete(oldest);
-  }
-  _statsCache.set(key, { ts: Date.now(), data });
-}
+const getCachedStats = (key) => statsCache.get(key);
+const setCachedStats = (key, data) => statsCache.set(key, data);
 
 /**
  * @route   GET /api/dashboard/stats
@@ -62,7 +48,7 @@ router.get(
     };
 
     const cacheKey = buildStatsCacheKey(req.user, options);
-    const cached = getCachedStats(cacheKey);
+    const cached = await getCachedStats(cacheKey);
     if (cached) {
       res.set('Cache-Control', `private, max-age=${Math.floor(CACHE_TTL_MS / 1000)}`);
       res.set('X-Dashboard-Cache', 'HIT');
@@ -70,7 +56,7 @@ router.get(
     }
 
     const stats = await dashboardService.getDashboardStats(req.user, options);
-    setCachedStats(cacheKey, stats);
+    await setCachedStats(cacheKey, stats);
     res.set('Cache-Control', `private, max-age=${Math.floor(CACHE_TTL_MS / 1000)}`);
     res.set('X-Dashboard-Cache', 'MISS');
     res.json({
@@ -104,7 +90,7 @@ router.get(
     };
 
     const cacheKey = buildStatsCacheKey(req.user, options);
-    const cached = getCachedStats(cacheKey);
+    const cached = await getCachedStats(cacheKey);
     if (cached) {
       res.set('Cache-Control', `private, max-age=${Math.floor(CACHE_TTL_MS / 1000)}`);
       res.set('X-Dashboard-Cache', 'HIT');
@@ -112,7 +98,7 @@ router.get(
     }
 
     const stats = await dashboardService.getDashboardStats(req.user, options);
-    setCachedStats(cacheKey, stats);
+    await setCachedStats(cacheKey, stats);
     res.set('Cache-Control', `private, max-age=${Math.floor(CACHE_TTL_MS / 1000)}`);
     res.set('X-Dashboard-Cache', 'MISS');
     res.json({

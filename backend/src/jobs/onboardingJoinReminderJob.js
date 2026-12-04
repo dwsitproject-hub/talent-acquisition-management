@@ -1,6 +1,20 @@
 const cron = require('node-cron');
 const logger = require('../utils/logger');
 const { runOnboardingJoinReminderCycle } = require('../services/onboardingReminderService');
+const { runWithAdvisoryLock } = require('../utils/advisoryLock');
+
+/**
+ * Run one cycle on exactly one node: with two backend nodes every node fires the cron,
+ * and a Postgres advisory lock lets only one of them do the work.
+ * ONBOARDING_REMINDER_USE_LOCK=false restores the old behaviour.
+ */
+async function runCycleOncePerCluster() {
+  if (process.env.ONBOARDING_REMINDER_USE_LOCK === 'false') {
+    return runOnboardingJoinReminderCycle();
+  }
+  const { ran, result } = await runWithAdvisoryLock('onboarding-join-reminder', runOnboardingJoinReminderCycle);
+  return ran ? result : { skipped: 'locked by another node' };
+}
 
 let scheduledTask = null;
 
@@ -17,7 +31,7 @@ function startOnboardingJoinReminderScheduler() {
     '0 * * * *',
     async () => {
       try {
-        const summary = await runOnboardingJoinReminderCycle();
+        const summary = await runCycleOncePerCluster();
         logger.info('[onboardingJoinReminderJob] Hourly cycle completed', summary);
       } catch (err) {
         logger.error('[onboardingJoinReminderJob] Hourly cycle failed', {
@@ -34,7 +48,7 @@ function startOnboardingJoinReminderScheduler() {
   if (process.env.ONBOARDING_REMINDER_RUN_ON_START === 'true') {
     setTimeout(async () => {
       try {
-        const summary = await runOnboardingJoinReminderCycle();
+        const summary = await runCycleOncePerCluster();
         logger.info('[onboardingJoinReminderJob] Startup run completed', summary);
       } catch (err) {
         logger.error('[onboardingJoinReminderJob] Startup run failed', {
