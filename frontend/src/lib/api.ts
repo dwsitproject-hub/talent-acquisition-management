@@ -578,6 +578,10 @@ export const FPTKAPI = {
     })
     return res.data.data as Record<string, number>
   },
+  async getReportRawData() {
+    const res = await api.get('/fptk/report/raw-data')
+    return res.data.data as any[]
+  },
   async getSummaryByPosition() {
     const res = await api.get('/fptk/summary-by-position')
     return res.data.data

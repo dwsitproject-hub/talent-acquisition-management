@@ -17,6 +17,7 @@ const {
   PRISMA_APP_STATUS_STRINGS,
   mapUiStatusToApplicationStatus,
   mapApplicationStatusToUi,
+  mapApplicationStatusToPipelineUi,
   assertAllowedStatusTransition,
   createEmptySummaryByPositionCounts,
   addApplicationToSummaryByPositionCounts,
@@ -1484,6 +1485,91 @@ async function getFptkPositionOptions(filters, pagination, user = null) {
   };
 }
 
+const REPORT_OFFER_STATUSES = ['OFFER_PROPOSED', 'OFFER_APPROVED', 'OFFER_SENT', 'OFFER_ACCEPTED', 'OFFER_REJECTED'];
+const REPORT_INACTIVE_STATUSES = new Set(['REJECTED', 'WITHDRAWN', 'OFFER_REJECTED', 'KEEP_IN_VIEW']);
+
+/**
+ * Per-position rows for the Reports > Position Raw Data CSV.
+ * Candidate-derived columns come from one "lead" application per position: the most
+ * advanced non-rejected/withdrawn one (highest currentStage, then latest update);
+ * if every application is inactive, the most recently updated one.
+ * - progress     = lead application's latest status
+ * - offerDate    = first time the lead application moved into an offer stage
+ *                  (status history), falling back to Application.offeredAt
+ * - joinDate     = lead application's joinDate
+ * - hiringSource = Application.source, falling back to Candidate.source
+ */
+async function getReportRawData(user = null) {
+  const where = buildInternalFptkListWhere({}, user);
+  const fptks = await prisma.fPTK.findMany({
+    where,
+    select: {
+      id: true, priority: true, department: true, division: true, section: true,
+      positionTitle: true, position: true, hiringManager: true, employmentType: true,
+      typeGrade: true, grade2: true, level: true, areaDetail: true, location: true,
+      additionalOrReplacement: true, currentStatus: true, requestDate: true,
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+  const ids = fptks.map((f) => f.id);
+  const apps = ids.length
+    ? await prisma.application.findMany({
+        where: { fptkId: { in: ids } },
+        select: {
+          id: true, fptkId: true, status: true, currentStage: true, source: true,
+          offeredAt: true, joinDate: true, updatedAt: true,
+          candidate: { select: { source: true } },
+          statusHistory: {
+            where: { toStatus: { in: REPORT_OFFER_STATUSES } },
+            orderBy: { createdAt: 'asc' },
+            select: { createdAt: true },
+            take: 1,
+          },
+        },
+      })
+    : [];
+
+  const leadByFptk = new Map();
+  const rank = (a) => [REPORT_INACTIVE_STATUSES.has(a.status) ? 0 : 1, a.currentStage || 0, a.updatedAt ? a.updatedAt.getTime() : 0];
+  apps.forEach((a) => {
+    const cur = leadByFptk.get(a.fptkId);
+    if (!cur) return leadByFptk.set(a.fptkId, a);
+    const ra = rank(a);
+    const rc = rank(cur);
+    for (let i = 0; i < ra.length; i += 1) {
+      if (ra[i] !== rc[i]) {
+        if (ra[i] > rc[i]) leadByFptk.set(a.fptkId, a);
+        return;
+      }
+    }
+  });
+
+  return fptks.map((f) => {
+    const lead = leadByFptk.get(f.id);
+    const offerDate = lead ? (lead.statusHistory?.[0]?.createdAt || lead.offeredAt || null) : null;
+    return {
+      id: f.id,
+      priority: f.priority,
+      positionTitle: f.positionTitle || f.position || '',
+      division: f.department || f.division || '',
+      section: f.section || '',
+      hiringManager: f.hiringManager || '',
+      employmentType: f.employmentType || '',
+      typeGrade: f.typeGrade || '',
+      grade2: f.grade2 || '',
+      level: f.level || '',
+      areaDetail: f.areaDetail || f.location || '',
+      additionalOrReplacement: f.additionalOrReplacement || '',
+      progress: lead ? mapApplicationStatusToPipelineUi(lead.status) : '',
+      currentStatus: f.currentStatus || '',
+      requestDate: f.requestDate ? f.requestDate.toISOString() : null,
+      offerDate: offerDate ? new Date(offerDate).toISOString() : null,
+      joinDate: lead?.joinDate ? lead.joinDate.toISOString() : null,
+      hiringSource: lead ? (lead.source || lead.candidate?.source || '') : '',
+    };
+  });
+}
+
 async function getSummaryByPosition(user = null) {
   // Reuse the shared WHERE builder — produces identical scoping to getAllFPTKs.
   const fptkWhere = buildInternalFptkListWhere({}, user);
@@ -2284,6 +2370,7 @@ module.exports = {
   getFptkCurrentStatusCounts,
   getFptkGradeOptions,
   getSummaryByPosition,
+  getReportRawData,
   loadEarliestOfferAcceptanceByFptkIds,
   updateFPTK,
   syncFptkAppliedCandidates,
