@@ -57,7 +57,7 @@ exposes `/api` can still serve them. The HA nginx maps the browser's `/uploads/*
 
 ## Still open
 
-1. **D3 (blocks R3/R8 in production):** the internal DNS names for `BACKEND_SERVERS` and `UPLOADS_PROXY_TARGET`.
+1. **D3 (guideline rev 33):** FE to BE goes through an internal listener on the ALB (frontend-only port, BE server group, dedicated ALB security group). Set `BACKEND_SERVERS` to the ALB's two zone addresses and that port once Infra creates it; the pilot uses the BE server directly.
 2. **Root-level `/uploads` still exists** on the backend. It cannot be removed until the admin and candidate frontends
    stop calling it directly; the HA nginx already routes around it.
 3. **Hub redirect URI:** in API-only mode the root alias `/auth/oidc/callback` is off. Register

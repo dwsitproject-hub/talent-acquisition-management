@@ -31,7 +31,7 @@ services:
       SHUTDOWN_DRAIN_MS: ${SHUTDOWN_DRAIN_MS:-5000}
       SHUTDOWN_TIMEOUT_MS: ${SHUTDOWN_TIMEOUT_MS:-25000}
       LOG_FILE_DIR: /tmp/tas-logs # container-local scratch; the real log stream is stdout
-    # Bind to this node's private IP only (the FE nginx reaches it by DNS name -> this IP).
+    # Bind to this node's private IP only (only the ALB internal listener / FE reaches it; open the port in the security group to the ALB addresses only).
     ports:
       - "${BE_BIND_IP:?Set BE_BIND_IP to this node private IP}:${BACKEND_HOST_PORT:-4000}:4000"
     volumes:

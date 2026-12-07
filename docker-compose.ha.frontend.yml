@@ -24,8 +24,8 @@ services:
       NODE_ENV: production
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
       NEXT_PUBLIC_FILE_BASE_URL: ${NEXT_PUBLIC_FILE_BASE_URL:-}
-      # Server-side calls to the API: an internal name that reaches both BE nodes (open decision D3)
-      UPLOADS_PROXY_TARGET: ${UPLOADS_PROXY_TARGET:?Set UPLOADS_PROXY_TARGET to the internal BE name}
+      # Server-side calls to the API: the ALB internal listener (guideline v4, D3)
+      UPLOADS_PROXY_TARGET: ${UPLOADS_PROXY_TARGET:?Set UPLOADS_PROXY_TARGET to the ALB internal listener URL}
       HOSTNAME: 0.0.0.0
       PORT: 3000
     healthcheck:
