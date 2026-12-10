@@ -4,7 +4,7 @@
 #
 # nginx serves /health (for the ALB), forwards /api and /uploads to BOTH backend nodes by name
 # (BACKEND_SERVERS) and everything else to the Next.js admin UI. TLS is not ended here.
-# The candidate portal publishes its own port and gets its own ALB server group / hostname.
+# The candidate portal (candidate-portal/) is not deployed: candidates use the admin site's own pages (/candidate-form/...).
 
 services:
   frontend:
@@ -37,31 +37,6 @@ services:
     networks:
       tas_ha:
         aliases: [frontend]
-
-  candidate-portal:
-    build:
-      context: ./candidate-portal
-      dockerfile: Dockerfile
-      target: production
-      args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
-    restart: unless-stopped
-    environment:
-      NODE_ENV: production
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
-      HOSTNAME: 0.0.0.0
-      PORT: 3000
-    ports:
-      - "${FE_BIND_IP:?Set FE_BIND_IP to this node private IP}:${CANDIDATE_PORTAL_HOST_PORT:-4002}:3000"
-    healthcheck:
-      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://127.0.0.1:3000/ || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-    networks:
-      tas_ha:
-        aliases: [candidate-portal]
 
   nginx:
     image: nginx:1.27-alpine

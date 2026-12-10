@@ -1,0 +1,17 @@
+# Shared test mail catcher. Run it on ONE server only: BE Zone B. One inbox for both zones, so "one e-mail per event"
+# can be checked in one place (guideline v4, Phase 5 step 2).
+#   MAILPIT=1 deploy/zone-b-pilot/release.sh be      (or: docker compose ... -f docker-compose.ha.mailpit.yml up -d mailpit)
+# SMTP 1025 is published on this server's private address so the Zone A Test backend can reach it:
+#   BE Zone B    SMTP_HOST=mailpit            (same Docker network)   or 172.28.96.51
+#   BE Zone A    SMTP_HOST=172.28.96.51       SMTP_PORT=1025   SMTP_SECURE=false   SMTP_USER= SMTP_PASSWORD=
+# Security group: allow TCP 1025 on BE Zone B from the Zone A Test BE /32 only.
+# The web inbox stays on 127.0.0.1:8025; open it with a PuTTY/SSH tunnel (local 8025 -> 127.0.0.1:8025).
+services:
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "${BE_BIND_IP:?Set BE_BIND_IP}:1025:1025"
+    networks:
+      - tas_ha

@@ -23,7 +23,7 @@ services:
       PORT: 4000
       # --- HA behaviour (defaults in the code keep single-node behaviour) ---
       BACKEND_API_ONLY: "true"
-      TRUST_PROXY: ${TRUST_PROXY:-3} # WAF, ALB, FE nginx
+      TRUST_PROXY: ${TRUST_PROXY:-2} # pilot/test: FE nginx + ALB internal listener. Production: add 1 for the WAF/ALB hop if it is in front of the FE (guideline Phase 10)
       RATE_LIMIT_STORE: redis # shared limits across both BE nodes
       STORAGE_REQUIRE_MOUNT: "true" # never create the share root on a node-local disk
       PRISMA_MIGRATE_ON_START: "false" # migrations run once, via the `migrate` service

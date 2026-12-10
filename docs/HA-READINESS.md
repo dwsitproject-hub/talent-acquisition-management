@@ -7,7 +7,7 @@ current staging/production deployment is unchanged until the HA compose files ar
 
 | Rule | Change | Switch (default = unchanged) | Files |
 |---|---|---|---|
-| R1 | Trust-proxy hop count from env | `TRUST_PROXY` (default `1`; HA compose sets `3`: WAF, ALB, FE nginx) | `src/app.js`, `src/utils/ha.js` |
+| R1 | Trust-proxy hop count from env | `TRUST_PROXY` (default `1`; HA compose sets `2` for the pilot (FE nginx + ALB internal listener); production counts every hop in front of the backend, including the WAF) | `src/app.js`, `src/utils/ha.js` |
 | R2 | HA compose files with no `container_name`, host ports bound to the node's private IP | `docker-compose.ha.*.yml` | new |
 | R3 | API-only backend; FE nginx forwards `/api` and `/uploads` to **both** BE nodes by name, retries on the other node | `BACKEND_API_ONLY=true`, `BACKEND_SERVERS` | `src/app.js`, `nginx/nginx.ha.conf`, `nginx/ha-start-nginx.sh` |
 | R4 | Dashboard and FPTK-summary caches shared through Redis (version key, so an invalidate on one node clears all); rate limiter can use Redis; file store refuses to auto-create the share root | `RATE_LIMIT_STORE=redis`, `STORAGE_REQUIRE_MOUNT=true`, `STORAGE_MOUNT_MARKER` | `src/utils/sharedCache.js`, `src/middleware/rateLimiter.js`, `src/config/storage.js` |
@@ -53,7 +53,7 @@ exposes `/api` can still serve them. The HA nginx maps the browser's `/uploads/*
 - `/health/ready` with a real mounted Synology share, and the Zone B route to it (open decision D2).
 - Reconnect after killing DB sessions (`pg_terminate_backend`); Prisma reconnects by itself but this was not exercised.
 - Cross-node cache invalidation with an authenticated user (unit-tested with a fake Redis only).
-- Everything on the real Zone B servers: see `docs/ZONE-B-DEPLOY-CHECKLIST.md`.
+- Everything on the real Zone B servers: see `deploy/zone-b-pilot/DEPLOY-STEPS.md` (with INFRA-REQUEST.md, TEST-STEPS.md and PILOT-RESULTS.md).
 
 ## Still open
 
@@ -64,8 +64,9 @@ exposes `/api` can still serve them. The HA nginx maps the browser's `/uploads/*
    `https://<host>/api/auth/oidc/callback` in the DWS Hub and set `OIDC_REDIRECT_URI` to match before enabling it.
 4. **`NEXT_PUBLIC_*` values are baked into the frontend image at build time**, so the FE image still differs per environment
    (R10). Moving them to a runtime config is a separate change.
-5. **Candidate portal exposure class** (public `energi-up.com` or internal `kpndomain.com`) decides whether it needs its own
-   ALB rule and its own `/api` path; the HA compose only publishes its port.
+5. **Exposure class:** TAS is public (`energi-up.com`, production `tas.energi-up.com`, test `tas-pilot.energi-up.com`). Candidates use the
+   admin site's own pages on the same host (`/candidate-form/<token>`); the separate `candidate-portal/` app is not deployed, so the HA
+   compose does not build or run it.
 6. **Logs:** the file loggers are still on (written to `/tmp/tas-logs` in HA). Stdout logging is already on; removing the
    file transports is optional.
 7. **Unused dependency:** `bull` is in `backend/package.json` but not used.

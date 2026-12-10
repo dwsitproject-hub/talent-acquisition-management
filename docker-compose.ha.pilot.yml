@@ -1,15 +1,14 @@
-# Zone B PILOT overlay: runs a SECOND backend container and Mailpit on the one Zone B BE server,
-# so the two-node failover test can be done before the real second node exists.
+# OPTIONAL single-server overlay: runs a SECOND backend container on one BE server, for a two-node test when only
+# one BE server exists. With the v4 layout (one BE per server in Zone A Test and Zone B) do NOT use it.
+# The mail catcher is in docker-compose.ha.mailpit.yml.
 # Use together with docker-compose.ha.backend.yml and the PILOT env file (isolated DB copy, no SSO):
 #
 #   export BACKEND_ENV_FILE=/opt/tas-pilot/.env.ha.backend
-#   docker compose --env-file $BACKEND_ENV_FILE -f docker-compose.ha.backend.yml -f docker-compose.ha.pilot.yml -p tas-pilot up -d backend backend2 mailpit
+#   docker compose --env-file $BACKEND_ENV_FILE -f docker-compose.ha.backend.yml -f docker-compose.ha.pilot.yml -p tas-pilot up -d backend backend2
 #
 # backend  -> $BE_BIND_IP:$BACKEND_HOST_PORT   (e.g. 4001)
 # backend2 -> $BE_BIND_IP:$BACKEND2_HOST_PORT  (e.g. 4002)
 # FE nginx BACKEND_SERVERS=<BE_BIND_IP>:4001,<BE_BIND_IP>:4002
-# Mailpit web UI is on 127.0.0.1:8025 only (use an SSH tunnel). Set SMTP_HOST=mailpit, SMTP_PORT=1025,
-# SMTP_SECURE=false, SMTP_USER= and SMTP_PASSWORD= empty in the pilot env file.
 # Delete this overlay from the deployment when the real second node is built.
 
 services:
@@ -26,7 +25,7 @@ services:
       NODE_ENV: ${NODE_ENV:-production}
       PORT: 4000
       BACKEND_API_ONLY: "true"
-      TRUST_PROXY: ${TRUST_PROXY:-3}
+      TRUST_PROXY: ${TRUST_PROXY:-2}
       RATE_LIMIT_STORE: redis
       STORAGE_REQUIRE_MOUNT: "true"
       PRISMA_MIGRATE_ON_START: "false"
@@ -49,13 +48,5 @@ services:
       timeout: 3s
       retries: 3
       start_period: 40s
-    networks:
-      - tas_ha
-
-  mailpit:
-    image: axllent/mailpit:latest
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8025:8025"
     networks:
       - tas_ha

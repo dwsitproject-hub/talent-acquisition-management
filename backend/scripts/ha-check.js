@@ -2,6 +2,11 @@
  * HA self-check, run inside the backend image against the real env:
  *   docker compose ... run --rm backend node scripts/ha-check.js
  * Exits 1 if any check fails. Safe to run on staging or in the Zone B pilot.
+ *
+ * Cross-node checks (guideline T1) run when both nodes are given. They need a pilot sign-in (see set-local-password.js):
+ *   docker compose ... run --rm -e HA_NODE1=http://172.28.96.51:4001 -e HA_NODE2=http://172.28.85.51:4001 \
+ *     -e PILOT_EMAIL=tester@pilot.local -e PILOT_PASSWORD='...' backend node scripts/ha-check.js
+ * Without PILOT_EMAIL/PILOT_PASSWORD only the readiness and API-only checks run.
  */
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
@@ -17,6 +22,61 @@ const results = [];
 function record(name, ok, detail = '') {
   results.push({ name, ok });
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` - ${detail}` : ''}`);
+}
+
+async function http(method, url, { body, token } = {}) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      method,
+      signal: ctl.signal,
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let json = null;
+    try { json = await res.json(); } catch (_) { /* not JSON */ }
+    return { status: res.status, json };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+// T1: two backend nodes, one database, one JWT secret
+async function crossNodeChecks(n1, n2) {
+  for (const n of [n1, n2]) {
+    try {
+      const r = await http('GET', `${n}/health/ready`);
+      record(`T1 ${n} /health/ready`, r.status === 200, `status ${r.status}`);
+    } catch (e) {
+      record(`T1 ${n} /health/ready`, false, e.message);
+    }
+    try {
+      const r = await http('GET', `${n}/`);
+      record(`R3 ${n} / is 404 (API only)`, r.status === 404, `status ${r.status}`);
+    } catch (e) {
+      record(`R3 ${n} / is 404 (API only)`, false, e.message);
+    }
+  }
+  const email = process.env.PILOT_EMAIL;
+  const password = process.env.PILOT_PASSWORD;
+  if (!email || !password) {
+    console.log('SKIP  sign-in across nodes (set PILOT_EMAIL and PILOT_PASSWORD)');
+    return;
+  }
+  try {
+    const login = await http('POST', `${n1}/api/auth/login`, { body: { email, password } });
+    const token = login.json && login.json.data && login.json.data.accessToken;
+    record('T1 sign in on node 1', login.status === 200 && !!token, `status ${login.status}`);
+    if (token) {
+      const r2 = await http('GET', `${n2}/api/masters/divisions`, { token });
+      record('T1 token from node 1 accepted by node 2 (same JWT secret and database)', r2.status === 200, `status ${r2.status}`);
+      const r1 = await http('GET', `${n1}/api/masters/divisions`, { token });
+      record('T1 same read on node 1', r1.status === 200, `status ${r1.status}`);
+    }
+  } catch (e) {
+    record('T1 sign-in across nodes', false, e.message);
+  }
 }
 
 async function main() {
@@ -66,6 +126,8 @@ async function main() {
   record('R7 migrations not run at start-up', process.env.PRISMA_MIGRATE_ON_START !== 'true');
   const weak = ha.findWeakSecrets();
   record('Secrets are strong', weak.length === 0, weak.join('; '));
+
+  if (process.env.HA_NODE1 && process.env.HA_NODE2) await crossNodeChecks(process.env.HA_NODE1, process.env.HA_NODE2);
 
   await prismaBase.$disconnect().catch(() => {});
   await redis.quit().catch(() => {});

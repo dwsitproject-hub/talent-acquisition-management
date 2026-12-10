@@ -43,6 +43,15 @@ ls -lh "$DUMP_DIR/tas.dump" | awk '{print "dump size: " $5}'
 echo "== restore into pilot (stops on the first error)"
 pg pg_restore --no-owner --no-privileges --exit-on-error -d "$DST_URL" /dump/tas.dump
 
+echo "== make the copy harmless"
+# TAS sends mail only through SMTP (backend/src/services/emailService.js) and has no mail queue, webhook or API-client
+# table, so there is nothing to empty. What keeps the copy from mailing real people is the pilot env: SMTP_HOST must be
+# the mail catcher (preflight.sh checks it) and OIDC_* empty. This step proves the schema still has no such table.
+extra="$(pg psql "$DST_URL" -Atc "select table_name from information_schema.tables where table_schema='public' and table_name ~* '(outbox|email_?queue|mail_?queue|webhook|api_?client|api_?key)'")"
+if [ -n "$extra" ]; then echo "WARNING: tables that may drive outbound traffic exist, empty or disable them before the pilot:"; echo "$extra" | sed 's/^/  /'; else echo "  no outbound queue, webhook or API-client tables"; fi
+# The copy also holds real candidate and employee e-mail addresses: the onboarding reminder job would mail them on a real relay.
+echo "  reminder: keep SMTP_HOST on Mailpit and ONBOARDING_REMINDER_RUN_ON_START off until preflight passes"
+
 echo "== verify"
 for t in users candidates fptk applications; do
   s="$(pg psql "$SRC_URL" -Atc "select count(*) from \"$t\"" 2>/dev/null || echo '?')"
