@@ -53,7 +53,8 @@ export FRONTEND_ENV_FILE=/opt/tas-pilot/.env.ha.frontend   # frontend servers
    candidate and employee personal data and the pilot must not change it or mail it. Consequences:
    - The copy is real data. Delete the dump and drop the database when the test ends (step 14).
    - Mail goes to the shared Mailpit only, never to the real relay. SSO is off; testers get a local login (step 7).
-   - If you prefer the existing staging database as Overtime did, say so: skip step 3 of section 5 and set the staging URL; then no dump is taken, and
+   - If you use an existing database instead (the choice made for BE-B: `tas_db` as it is), skip the "Test database" step in section 5 and set that URL with `sslmode=disable&connection_limit=10`.
+     The preflight then only warns that the name has no "pilot". The pilot tests write to it, and T6 cuts its sessions, so test in a quiet window. If you prefer the staging database as Overtime did, say so: skip step 3 of section 5 and set the staging URL; then no dump is taken, and
      the old staging app must be stopped before BE-B starts, because two apps would run every job twice.
 3. **Do not copy settings from Zone A.** Generate new `JWT_SECRET`, `JWT_REFRESH_SECRET` and `ENCRYPTION_KEY` for the pilot (production keeps its own).
 4. Whitelists: the staging RDS must allow both backends; the **production** RDS must allow BE-B (read-only, one time, for the copy).
@@ -99,12 +100,12 @@ Set:
 | `BACKEND_HOST_PORT` | `13123` |
 | `TAS_SUBNET` | `192.168.251.0/24` (a free /24; check `ip route \| grep 192.168.251`) |
 | `DATABASE_URL` | the `tas_pilot` URL, password percent-encoded (`@` becomes `%40`, `/` becomes `%2F`), keep `connection_limit=10` |
-| `REDIS_URL` | the pilot Redis (a separate database, for example `/1`) |
+| `REDIS_URL` | `redis://:<password>@r-xxxx.redis.rds.aliyuncs.com:6379/7` (host and password from Infra or the Overtime pilot env; a database number no other app uses) |
 | `JWT_SECRET`, `JWT_REFRESH_SECRET` | `openssl rand -hex 32` each, **identical on both backends** |
 | `ENCRYPTION_KEY` | `openssl rand -hex 16` (32 characters), identical on both |
 | `STORAGE_HOST_MOUNT`, `STORAGE_LOCAL_PATH`, `STORAGE_MOUNT_MARKER` | `/mnt/tas-pilot-nas`, `/mnt/tas-pilot-nas`, `.tas-mount` |
 | URLs | `FRONTEND_URL` and `API_BASE_URL` = `http://tas-pilot.energi-up.com`; `CORS_ORIGIN` = the same (candidate form links are built from `FRONTEND_URL`) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD` | `mailpit`, `1025`, `false`, empty, empty |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD` | `172.28.96.51` on both backends when a catcher already listens on BE-B port 1025 (it does when other pilots run there); `mailpit` only if TAS starts its own (`MAILPIT=1`); port `1025`, `false`, empty, empty |
 | `OIDC_DISCOVERY_URL`, `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URI` | empty (the Hub only knows production redirect URLs) |
 | `STRICT_SECRETS` | `true` |
 
@@ -141,6 +142,9 @@ both are switched to the ALB in step 8.
 
 ## 4. Clean up what a cloned server carries
 
+**Shared servers:** if other applications already run on the server (other pilots, a production app), skip the table below. Leave their containers, cron jobs, mounts and mail catcher alone;
+the preflight only checks our own port, subnet and address. Use `CLONE_CLEANUP=1 bash deploy/zone-b-pilot/preflight.sh be` only for a server cloned from Zone A that must hold nothing else.
+
 Run on every server before the preflight. Look first; remove only what is clearly stopped and not in use. The first command must print the server you meant.
 
 ```bash
@@ -170,6 +174,15 @@ Never on a shared server: `systemctl restart docker`, `daemon.json` edits, `dock
 ## 5. Both backends: files, database, then release
 
 ### Files on the Synology (BE-B and BE-A, the same path on both)
+
+**If the share is already mounted for another application** (check with `findmnt -t cifs` and `ls <mount>`): do not mount again. Create only our folder under it, then set
+`STORAGE_HOST_MOUNT` and `STORAGE_LOCAL_PATH` to `<mount>/TAS-PILOT` (same path on both backends):
+
+```bash
+sudo mkdir -p <mount>/TAS-PILOT && sudo touch <mount>/TAS-PILOT/.tas-mount
+```
+
+Otherwise mount it as below.
 
 ```bash
 sudo mkdir -p /mnt/tas-pilot-nas && sudo chattr +i /mnt/tas-pilot-nas
@@ -207,8 +220,8 @@ Always run the preflight first. `release.sh` does not run it for you.
 ```bash
 cd /opt/tas-production
 bash deploy/zone-b-pilot/preflight.sh be                                  # must end with 0 failure(s); warnings need a reason
-MAILPIT=1 bash deploy/zone-b-pilot/release.sh be feat/ha-readiness        # BE-B only: also starts the shared mail catcher (MAILPIT=1 in the preflight too)
-bash deploy/zone-b-pilot/release.sh be feat/ha-readiness                  # BE-A (no MAILPIT)
+bash deploy/zone-b-pilot/release.sh be feat/ha-readiness                  # BE-B and BE-A, when a mail catcher already listens on BE-B port 1025
+MAILPIT=1 bash deploy/zone-b-pilot/release.sh be feat/ha-readiness        # BE-B only, when nothing listens on 1025 and 8025 yet (also pass MAILPIT=1 to the preflight)
 curl -s http://<this BE IP>:13123/health/ready                            # {"status":"ready",...}
 curl -s -o /dev/null -w "%{http_code}\n" http://<this BE IP>:13123/       # 404: the backend is API-only
 ```
