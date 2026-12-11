@@ -22,7 +22,7 @@ esac
 [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ] || { echo "FAIL  env file not found (set BACKEND_ENV_FILE / FRONTEND_ENV_FILE)"; exit 1; }
 
 # Read KEY=VALUE without sourcing (values may contain & ? # etc.)
-getv() { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | sed -e 's/[[:space:]]#.*$//' -e 's/^"//' -e 's/"$//'; }
+getv() { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | sed -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//'; }
 need() { local v; v="$(getv "$1")"; if [ -z "$v" ]; then bad "$1 is empty"; elif [ "${v#"$1"=}" != "$v" ]; then bad "$1 line is malformed: the value starts with \"$1=\" (key written twice); fix the line in the env file"; elif echo "$v" | grep -qiE 'change_?me|<[^>]+>|^xxx'; then bad "$1 still holds a placeholder"; else ok "$1 set"; fi; }
 tcp()  { timeout 3 bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
 has()  { command -v "$1" >/dev/null 2>&1; }
