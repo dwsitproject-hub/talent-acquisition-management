@@ -8,9 +8,11 @@ set -u
 ROLE="${1:-}"
 FAIL=0
 WARN=0
-ok()   { echo "PASS  $*"; }
-bad()  { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
-warn() { echo "WARN  $*"; WARN=$((WARN+1)); }
+# colours only on a terminal (NO_COLOR=1 turns them off)
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\033[32m'; R=$'\033[31m'; Y=$'\033[33m'; N=$'\033[0m'; else G=; R=; Y=; N=; fi
+ok()   { echo "${G}PASS${N}  $*"; }
+bad()  { echo "${R}FAIL${N}  $*"; FAIL=$((FAIL+1)); }
+warn() { echo "${Y}WARN${N}  $*"; WARN=$((WARN+1)); }
 
 case "$ROLE" in
   be) ENV_FILE="${BACKEND_ENV_FILE:-}" ;;
@@ -21,7 +23,7 @@ esac
 
 # Read KEY=VALUE without sourcing (values may contain & ? # etc.)
 getv() { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | sed -e 's/[[:space:]]#.*$//' -e 's/^"//' -e 's/"$//'; }
-need() { local v; v="$(getv "$1")"; if [ -z "$v" ]; then bad "$1 is empty"; elif echo "$v" | grep -qiE 'change_?me|<[^>]+>|^xxx'; then bad "$1 still holds a placeholder"; else ok "$1 set"; fi; }
+need() { local v; v="$(getv "$1")"; if [ -z "$v" ]; then bad "$1 is empty"; elif [ "${v#"$1"=}" != "$v" ]; then bad "$1 line is malformed: the value starts with \"$1=\" (key written twice); fix the line in the env file"; elif echo "$v" | grep -qiE 'change_?me|<[^>]+>|^xxx'; then bad "$1 still holds a placeholder"; else ok "$1 set"; fi; }
 tcp()  { timeout 3 bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
 has()  { command -v "$1" >/dev/null 2>&1; }
 
@@ -30,15 +32,22 @@ perm="$(stat -c %a "$ENV_FILE" 2>/dev/null || echo '?')"
 [ "$perm" = "600" ] && ok "file mode 600" || warn "file mode is $perm, run: chmod 600 $ENV_FILE"
 case "$ENV_FILE" in /opt/tas-production/*) bad "env file is inside the git checkout; keep it in /opt/tas-pilot/" ;; esac
 
-echo "== clone leftovers (this server may be a Zone A clone)"
-if has docker; then
-  others="$(docker ps --format '{{.Names}}' 2>/dev/null | grep -vE '^(tas-|tas_pilot|tas-pilot|tas-fe|tas-be)' || true)"
-  [ -z "$others" ] && ok "no unrelated containers running" || bad "unrelated containers running (stop them, see DEPLOY-STEPS.md section 4): $(echo $others | tr '\n' ' ')"
-else bad "docker not installed"; fi
-if has systemctl && systemctl is-active --quiet nginx 2>/dev/null; then bad "host nginx is running (stop and disable it)"; else ok "host nginx not running"; fi
-if has crontab; then
-  n="$(crontab -l 2>/dev/null | grep -vE '^\s*(#|$)' | wc -l)"
-  [ "$n" -eq 0 ] && ok "crontab empty" || bad "crontab has $n active line(s): remove them"
+# Shared servers (other apps' containers, cron jobs) are normal for the pilot: only our own ports and subnet matter.
+# Set CLONE_CLEANUP=1 on a server that was cloned from Zone A and must be emptied first (DEPLOY-STEPS.md section 4).
+if [ "${CLONE_CLEANUP:-0}" = "1" ]; then
+  echo "== clone leftovers (CLONE_CLEANUP=1: this server must hold nothing else)"
+  if has docker; then
+    others="$(docker ps --format '{{.Names}}' 2>/dev/null | grep -vE '^(tas-|tas_pilot|tas-pilot|tas-fe|tas-be)' || true)"
+    [ -z "$others" ] && ok "no unrelated containers running" || bad "unrelated containers running (stop them, see DEPLOY-STEPS.md section 4): $(echo $others | tr '\n' ' ')"
+  else bad "docker not installed"; fi
+  if has systemctl && systemctl is-active --quiet nginx 2>/dev/null; then bad "host nginx is running (stop and disable it)"; else ok "host nginx not running"; fi
+  if has crontab; then
+    n="$(crontab -l 2>/dev/null | grep -vE '^\s*(#|$)' | wc -l)"
+    [ "$n" -eq 0 ] && ok "crontab empty" || bad "crontab has $n active line(s): remove them"
+  fi
+else
+  echo "== shared server (other apps are left alone; CLONE_CLEANUP=1 to require an empty server)"
+  has docker && ok "docker present ($(docker ps -q 2>/dev/null | wc -l) containers running, not ours to touch)" || bad "docker not installed"
 fi
 
 port_free() { # $1 ip $2 port
@@ -66,7 +75,7 @@ if [ "$ROLE" = "be" ]; then
   ek="$(getv ENCRYPTION_KEY)"; [ "${#ek}" -eq 32 ] && ok "ENCRYPTION_KEY is 32 characters" || bad "ENCRYPTION_KEY must be exactly 32 characters (is ${#ek})"
   [ "$(getv JWT_SECRET)" = "$(getv JWT_REFRESH_SECRET)" ] && bad "JWT_SECRET and JWT_REFRESH_SECRET are identical"
   db="$(getv DATABASE_URL | sed -E 's#^[a-z]+://[^/]*/([^?]*).*#\1#')"
-  echo "$db" | grep -qi pilot && ok "database name '$db' looks like a pilot DB" || warn "database name '$db' does not contain 'pilot'; make sure it is NOT production"
+  case "$db" in *://*|*@*|"") warn "cannot read the database name from DATABASE_URL" ;; *) echo "$db" | grep -qi pilot && ok "database name '$db' looks like a pilot DB" || warn "database name '$db' does not contain 'pilot'; make sure it is NOT production" ;; esac
   getv DATABASE_URL | grep -q 'sslmode=' || warn "DATABASE_URL has no sslmode"
   getv DATABASE_URL | grep -q 'connection_limit=' || warn "DATABASE_URL has no connection_limit (2 BE containers double the connections)"
   smtp="$(getv SMTP_HOST)"
@@ -86,8 +95,14 @@ if [ "$ROLE" = "be" ]; then
 
   echo "== reachability"
   hp() { echo "$1" | sed -E 's#^[a-z]+://([^@/]*@)?([^/:?]+)(:([0-9]+))?.*#\2 \4#'; }
-  read -r dh dp <<<"$(hp "$(getv DATABASE_URL)")"; tcp "$dh" "${dp:-5432}" && ok "database $dh:${dp:-5432} reachable" || bad "cannot reach database $dh:${dp:-5432}"
-  read -r rh rp <<<"$(hp "$(getv REDIS_URL)")"; tcp "$rh" "${rp:-6379}" && ok "redis $rh:${rp:-6379} reachable" || bad "cannot reach redis $rh:${rp:-6379}"
+  # never print a value that did not parse as a URL (it may hold a password)
+  chk() { # $1 label  $2 url  $3 default port
+    local h p; read -r h p <<<"$(hp "$2")"
+    case "$h" in ""|*[!A-Za-z0-9.-]*) bad "$1 URL could not be read (fix the env file line)"; return ;; esac
+    tcp "$h" "${p:-$3}" && ok "$1 $h:${p:-$3} reachable" || bad "cannot reach $1 $h:${p:-$3}"
+  }
+  chk database "$(getv DATABASE_URL)" 5432
+  chk redis "$(getv REDIS_URL)" 6379
   has curl && { curl -sI --max-time 5 https://github.com >/dev/null 2>&1 && ok "Internet (github.com) reachable" || bad "no Internet access (NAT/SNAT for the Zone B vSwitch?)"; }
 
   echo "== file store"
