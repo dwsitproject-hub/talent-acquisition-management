@@ -52,7 +52,11 @@ fi
 
 port_free() { # $1 ip $2 port
   if ! has ss; then warn "ss not available, cannot check port $2"; return; fi
-  if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "(^|:)$2$"; then bad "port $2 is already in use"; else ok "port $2 is free"; fi
+  if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "(^|:)$2$"; then
+    # our own running container (a re-run of the preflight after a release) is not a clash
+    if has docker && docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -E '^(tas-pilot|tas-fe|tas-)' | grep -qE ":$2->"; then ok "port $2 is held by our own TAS container (already running)"
+    else bad "port $2 is already in use by something else (see: ss -ltnp | grep :$2)"; fi
+  else ok "port $2 is free"; fi
 }
 ip_here() { if has ip; then ip -o addr 2>/dev/null | grep -qE "inet $1/"; else return 0; fi; }
 
