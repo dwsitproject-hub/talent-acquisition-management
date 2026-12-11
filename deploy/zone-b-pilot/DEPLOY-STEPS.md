@@ -313,7 +313,7 @@ Follow [TEST-STEPS.md](TEST-STEPS.md) and fill [PILOT-RESULTS.md](PILOT-RESULTS.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `REFUSED: ... placeholders` or `local changes` from `release.sh` | A `FILL_` / `CHANGE_ME` value is left, or the checkout was edited | Fill the value; `git status`, then commit or discard |
-| Preflight: `SMTP_HOST ... looks like a real relay` | The pilot copy holds real e-mail addresses | Use `mailpit` (BE-B) or `172.28.96.51` (BE-A) |
+| Preflight: `SMTP_HOST ... looks like a real relay` | The pilot database holds real e-mail addresses | Use the mail catcher (`172.28.96.51`). To send real mail on purpose, run the preflight with `ALLOW_REAL_SMTP=1`; every mail then reaches real people |
 | Backend unhealthy, log says storage fails | Synology not mounted, or the `.tas-mount` marker is missing | `findmnt`, `mount /mnt/tas-pilot-nas`, `touch .tas-mount` |
 | Backend restart-loops at start-up | `STRICT_SECRETS=true` with a weak or missing `JWT_SECRET`, `JWT_REFRESH_SECRET` or `ENCRYPTION_KEY` | Fill them (same on both backends) and recreate |
 | Thrown back to the login page after opening a menu | `JWT_SECRET` differs between the backends | Make them identical; recreate both; sign in again |

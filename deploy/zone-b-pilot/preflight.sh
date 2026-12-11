@@ -82,7 +82,7 @@ if [ "$ROLE" = "be" ]; then
   case "$smtp" in
     mailpit|172.2[0-9].*|172.3[01].*|10.*|192.168.*|127.*) ok "SMTP_HOST '$smtp' is a mail catcher / private address" ;;
     "") warn "SMTP_HOST empty: no mail will be sent (fine for a smoke test, not for the 'one e-mail per event' test)" ;;
-    *) bad "SMTP_HOST '$smtp' looks like a real relay; the pilot copy holds real e-mail addresses. Use the Mailpit on BE Zone B." ;;
+    *) if [ "${ALLOW_REAL_SMTP:-0}" = "1" ]; then warn "SMTP_HOST '$smtp' is a real relay (ALLOW_REAL_SMTP=1): every mail the pilot sends reaches real people if the database holds real addresses"; else bad "SMTP_HOST '$smtp' looks like a real relay; the pilot database holds real e-mail addresses. Use the mail catcher, or run with ALLOW_REAL_SMTP=1 if you accept that real people get the mail."; fi ;;
   esac
   [ -n "$(getv OIDC_CLIENT_ID)" ] && warn "OIDC_CLIENT_ID is set; the Hub only knows production redirect URLs (pilot should have SSO off)"
 
