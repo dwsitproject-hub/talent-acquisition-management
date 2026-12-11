@@ -116,7 +116,9 @@ The same values; only `BE_BIND_IP=172.28.85.51` and `SMTP_HOST=172.28.96.51` dif
 ```bash
 scp <your-user>@172.28.96.51:/opt/tas-pilot/.env.ha.backend /opt/tas-pilot/.env.ha.backend
 chmod 600 /opt/tas-pilot/.env.ha.backend
-sed -i 's/^BE_BIND_IP=.*/BE_BIND_IP=172.28.85.51/; s/^SMTP_HOST=.*/SMTP_HOST=172.28.96.51/' /opt/tas-pilot/.env.ha.backend
+sed -i 's/^BE_BIND_IP=.*/BE_BIND_IP=172.28.85.51/' /opt/tas-pilot/.env.ha.backend
+# only when BE-B uses the shared catcher (SMTP_HOST=172.28.96.51): keep that line as copied. A real relay host is also kept as copied.
+# then check what differs per server: TAS_SUBNET free here (docker network ls), STORAGE_* path exists here (same Synology folder)
 ```
 
 Check the secrets are the same on both backends without showing them. The fingerprints must match:
